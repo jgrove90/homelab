@@ -16,25 +16,26 @@ output "kubeconfig_path" {
   value = local.kubeconfig_file_path
 }
 
-output "machineconfig_control_plane" {
-  value     = yamlencode(data.talos_machine_configuration.machineconfig_control_plane)
-  sensitive = true
-}
-
-output "machineconfig_worker_01" {
-  value     = yamlencode(data.talos_machine_configuration.machineconfig_worker_01)
-  sensitive = true
-}
-
-output "machineconfig_worker_02" {
-  value     = yamlencode(data.talos_machine_configuration.machineconfig_worker_02)
-  sensitive = true
-}
-
 output "control_plane_ip" {
-  value = var.talos_control_plane_ip_addr
+  value = local.control_plane.ip
 }
 
 output "worker_ips" {
-  value = [var.talos_worker_01_ip_addr, var.talos_worker_02_ip_addr]
+  value = [for n in local.nodes : n.ip if n.role == "worker"]
+}
+
+output "machineconfigs" {
+  value     = { for name, c in data.talos_machine_configuration.node : name => c.machine_configuration }
+  sensitive = true
+}
+
+output "node_images" {
+  description = "Image Factory schematic ID, SecureBoot ISO and SecureBoot installer per node"
+  value = {
+    for name, u in data.talos_image_factory_urls.node : name => {
+      schematic_id         = talos_image_factory_schematic.node[name].id
+      iso_secureboot       = u.urls.iso_secureboot
+      installer_secureboot = u.urls.installer_secureboot
+    }
+  }
 }

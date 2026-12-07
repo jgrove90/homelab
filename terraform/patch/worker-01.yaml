@@ -1,33 +1,6 @@
 machine:
-  
   type: worker
-  
-  network:
-    hostname: worker-01
-    interfaces:
-      - interface: eth0
-        dhcp: false
-        addresses:
-          - 192.168.1.20/24
-        routes:
-          - network: 0.0.0.0/0
-            gateway: 192.168.1.1
-    nameservers:
-      - 75.75.75.75
-      - 8.8.8.8
-
-  kubelet:
-    extraMounts:
-      - destination: /dev/dri
-        type: bind
-        source: /dev/dri
-        options:
-          - bind
-          - rw
-    extraArgs:
-      node-labels: hardware.type=intel-gpu
-      # kubelet serving certs signed by the cluster CA (metrics-server, Prometheus)
-      rotate-server-certificates: "true"
-
-  install:
-    image: factory.talos.dev/installer/d3dc673627e9b94c6cd4122289aa52c2484cddb31017ae21b75309846e257d30:v1.14.5
+# NOTE: the previous kubelet extraMounts bind of /dev/dri was removed. Talos 1.14 generates a
+# KubeletConfig document and rejects any legacy .machine.kubelet block next to it, and 1.14 documents no
+# replacement. Plex mounts /dev/dri as an untyped hostPath and gets the GPU from intel-gpu-plugin, so it
+# should not need it. VERIFY at the worker-01 gate: hardware transcoding works in Plex.

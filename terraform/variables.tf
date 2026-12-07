@@ -10,18 +10,6 @@ variable "kubernetes_version" {
   default     = "1.37.1"
 }
 
-variable "proxmox_endpoint" {
-  description = "The endpoint URL for the Proxmox server"
-  type        = string
-  default     = "https://192.168.1.101:8006"
-}
-
-variable "proxmox_api_token" {
-  description = "The Proxmox API token, intended to be provided via TF_VAR_proxmox_api_token"
-  type        = string
-  sensitive   = true
-}
-
 variable "cluster_name" {
   description = "The name of the cluster"
   type        = string
@@ -104,4 +92,21 @@ variable "flux_sops_secret_name" {
   description = "Name of the Flux SOPS decryption secret"
   type        = string
   default     = "sops-age"
+}
+
+variable "enabled_nodes" {
+  description = "Nodes Terraform should configure in this run. Install bare metal one node at a time: boot a node from its SecureBoot ISO, then apply with just that node (plus control-plane, which is always required)."
+  type        = set(string)
+  default     = ["control-plane", "worker-01", "worker-02"]
+
+  validation {
+    condition     = contains(var.enabled_nodes, "control-plane")
+    error_message = "control-plane must always be in enabled_nodes: it hosts the cluster endpoint and is the bootstrap node."
+  }
+}
+
+variable "node_nameservers" {
+  description = "DNS servers written into every node's Talos network config"
+  type        = list(string)
+  default     = ["75.75.75.75", "8.8.8.8"]
 }

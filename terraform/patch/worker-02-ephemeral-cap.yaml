@@ -1,0 +1,8 @@
+# worker-02 has a single 477 GiB NVMe (no second disk for Prometheus). By default EPHEMERAL
+# (images, logs, containerd, local-path volumes) grows to fill the whole disk, leaving no room
+# for the Prometheus user volume. Cap it so the remainder stays free.
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: EPHEMERAL
+provisioning:
+  maxSize: 200GiB

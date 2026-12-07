@@ -1,10 +1,7 @@
-machine:
-  install:
-    disk: /dev/vda
-
-cluster:
-  network:
-    cni:
-      name: none
-  proxy:
-    disabled: true
+# Applied to every node. Hardware-derived settings (hostname, NIC, static IP, install image/disk,
+# node labels) are generated per node from nodes.tf by talos_config.tf.
+apiVersion: v1alpha1
+kind: KubeletConfig
+extraArgs:
+  # kubelet serving certs signed by the cluster CA (metrics-server, Prometheus)
+  rotate-server-certificates: "true"
