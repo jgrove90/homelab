@@ -50,9 +50,9 @@ For architectural or potentially destructive operations, stop and explain the de
 This is a homelab GitOps repository:
 
 ```text
-Terraform
+Terraform (+ Talos Image Factory)
     ↓
-Proxmox
+Bare-metal nodes (SecureBoot)
     ↓
 Talos Linux
     ↓
@@ -63,7 +63,16 @@ FluxCD
 Git repository
 ```
 
-Terraform provisions Talos Linux VMs on Proxmox.
+Terraform builds one Image Factory schematic per node and configures three bare-metal Talos
+nodes (no hypervisor; Proxmox was removed in December 2026):
+
+```text
+control-plane    192.168.1.19   Terraform key control-plane
+intel-worker-1   192.168.1.20   Terraform key worker-01 (Intel iGPU, label hardware.type=intel-gpu)
+amd-worker-2     192.168.1.15   Terraform key worker-02 (Prometheus + Omada local-path volume)
+```
+
+Kubernetes node names (hostnames) differ from the Terraform keys; manifests pin to the hostnames.
 
 Talos forms the Kubernetes cluster.
 
@@ -131,7 +140,7 @@ When possible, determine whether a problem exists in:
 * container startup
 * application configuration
 * node/Talos configuration
-* Proxmox infrastructure
+* hardware / firmware (BIOS, SecureBoot, disks, NICs)
 
 Do not assume Kubernetes is the problem.
 
@@ -701,7 +710,7 @@ visibility) and the Gateway API controller (Envoy). Rationale and history:
 `docs/architecture/decisions/0001`, `0002`, `0004`, `0005`, `0006`.
 
 Cilium LB-IPAM hands out LoadBalancer addresses and announces them on the LAN (L2, Beta;
-ADR 0008, which replaced MetalLB). The pool (`2-infra/cilium-lb`) holds exactly these four
+ADR 0008, which replaced MetalLB). The pool (`2-infra/cilium-lb`) holds exactly these five
 /32s, and each Service requests its own address. Addresses in use:
 
 ```text
@@ -709,7 +718,11 @@ ADR 0008, which replaced MetalLB). The pool (`2-infra/cilium-lb`) holds exactly 
 192.168.1.115   plex-external
 192.168.1.138   immich-pg-lb (CNPG)
 192.168.1.139   postgres-lb (CNPG)
+192.168.1.175   omada (controller; devices reach it directly, UI at https://192.168.1.175:8043)
 ```
+
+The L2 policy announces from the workers' physical NICs (`^(enp1s0|enp3s0)$`). If a node's NIC
+name changes, update `2-infra/cilium-lb/l2-policy.yaml` or nothing is announced.
 
 `defaultLBServiceIPAM: lbipam` means Cilium owns EVERY class-less LoadBalancer Service, and
 a Service that matches no pool has its IP stripped. A NEW LoadBalancer Service therefore
@@ -963,52 +976,76 @@ What the result means
 
 ## Terraform
 
-**WARNING: the Terraform state is currently MISSING** (it lived on another machine).
-`terraform plan` wants to create every resource, so **do not run `terraform apply`** or
-`-replace` until the state is recovered or deliberately rebuilt (ADR 0003). Read-only
-`terraform validate` and `terraform plan` are fine. Until then, change live node config with
-`talosctl patch machineconfig` (run `--dry-run` first) and keep `terraform/patch/*.yaml`
-in sync by hand. Remove this warning once the state is back.
+Terraform state lives in the RustFS S3 bucket on TrueNAS (`terraform-state`, key
+`homelab/terraform.tfstate`, `terraform/backend.tf`, locking via `use_lockfile`). Credentials
+are in the git-ignored `terraform/env.sh`: always `source env.sh` first. The backend is
+`nas.alarlab.dev`, which only the router's split DNS resolves; "no such host" means the laptop
+fell back to a public resolver.
+
+`terraform apply` is consequential: it can reconfigure nodes and it rewrites
+`~/.talos/kubeconfig` and `~/.talos/talosconfig`. Plan first, and pass `enabled_nodes`
+deliberately (`nodes.tf` describes every node; `enabled_nodes` selects which ones a run
+configures). Install disks are wiped on install (`wipe_install_disk`), so a node only goes
+through Terraform while it is booted from its SecureBoot ISO in maintenance mode.
 
 ```bash
 cd terraform
 source env.sh
 terraform init
 terraform validate
-terraform plan        # read-only; expect "create everything" while the state is missing
+terraform plan  -var 'enabled_nodes=["control-plane","worker-01","worker-02"]'
+terraform apply -var 'enabled_nodes=["control-plane","worker-01","worker-02"]'
 ```
 
-Config files actually in use (set by `$KUBECONFIG` / `$TALOSCONFIG`):
+After a cancelled run, check `pgrep -x terraform` before `terraform force-unlock`. Ctrl+Z
+suspends Terraform and its providers and keeps the lock; Ctrl+C once cancels cleanly.
+
+A newly installed node needs its kubelet-serving CSR approved by hand until Flux has
+deployed `kubelet-serving-cert-approver` (check the requestor and SANs first).
+
+Config files actually in use (set by `$KUBECONFIG` / `$TALOSCONFIG`), and written by Terraform:
 
 ```text
 ~/.talos/kubeconfig
 ~/.talos/talosconfig
 ```
 
-Terraform's own outputs default to `~/.talos/homelab/talosconfig` and
-`~/.kube/homelab-config`; those are not the files in use.
-
 The Cilium bootstrap manifest is generated, not hand-edited:
 `terraform/scripts/render-cilium-bootstrap.sh` (ADR 0002). Re-run it whenever the Cilium
 HelmRelease chart version or values change.
 
-Talos version is represented independently in multiple places:
-
-```text
-Terraform configuration
-terraform/patch/*.yaml
-ISO filenames
-```
-
-Keep these synchronized when upgrading Talos.
+The Talos version lives in one place, `talos_os_version` in `terraform/variables.tf`; the
+schematics, SecureBoot ISOs and installer images are generated from it (`terraform output
+node_images`). Upgrades go through `terraform/scripts/talos-upgrade.sh` (dry run by default,
+`--exec` to run), which takes each node's `installer-secureboot` image from that output. Never
+upgrade a SecureBoot node with the plain `installer` image: it is not signed and will not boot.
 
 ---
 
 ## Flux
 
-```bash
-flux bootstrap github --owner=jgrove90 --repository=homelab --branch=main --path=kubernetes/clusters/home
+Bootstrap (new cluster only; it commits to `main` and creates a deploy key):
 
+```bash
+export GITHUB_TOKEN=$(gh auth token)
+flux bootstrap github \
+  --owner=jgrove90 --repository=homelab --personal \
+  --branch=main --path=kubernetes/clusters/home/flux-system \
+  --components-extra=image-reflector-controller,image-automation-controller \
+  --read-write-key
+```
+
+* `--path` is the `flux-system` directory (the sync path in `gotk-sync.yaml`). Pointing at
+  `kubernetes/clusters/home` fails: it would overwrite the existing Kustomization's path.
+* `--components-extra`: image automation is in use. Without it, bootstrap regenerates
+  `gotk-components.yaml` without those controllers and image updates silently stop.
+* `--read-write-key`: the ImageUpdateAutomation pushes to the `app-image-update` branch.
+* `--personal`: the repository belongs to a user account, not an organization.
+* The `sops-age` secret must exist first (Terraform creates it); Flux cannot decrypt without it.
+
+Day to day:
+
+```bash
 flux reconcile source git flux-system
 
 flux reconcile kustomization flux-system --with-source

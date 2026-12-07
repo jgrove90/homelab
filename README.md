@@ -1,6 +1,6 @@
 # Homelab
 
-This repository contains the infrastructure for my home lab. It combines Terraform for machine and virtualization provisioning with Kubernetes manifests managed through FluxCD.
+This repository contains the infrastructure for my home lab. It combines Terraform for building and configuring bare-metal Talos nodes with Kubernetes manifests managed through FluxCD.
 
 The cluster configuration is GitOps-driven, with encrypted secrets handled through SOPS and Age. Application workloads are organized by environment and by category so the entire stack can be reconciled from version control.
 
@@ -11,7 +11,7 @@ Internet
   |
 [OPNsense] -- VLANs, firewall
   |
-[Proxmox cluster]
+[3 bare-metal Talos nodes, SecureBoot]  control-plane, intel-worker-1, amd-worker-2
   |
 [Kubernetes cluster]
   |
@@ -25,12 +25,14 @@ Internet
 
 ```text
 terraform/
-  providers.tf
+  backend.tf        # S3 state (RustFS on TrueNAS)
+  nodes.tf          # the three bare-metal nodes
+  image_factory.tf  # one Image Factory schematic per node (SecureBoot)
+  talos_config.tf
   variables.tf
   outputs.tf
-  talos_config.tf
-  virtual_machines.tf
   patch/
+  scripts/          # talos-upgrade.sh, render-cilium-bootstrap.sh
 
 kubernetes/
   clusters/
@@ -62,27 +64,30 @@ If your Age key lives somewhere else, set `sops_age_key_file_path` in Terraform 
 
 ### 1. Provision Talos with Terraform
 
-Terraform now writes a local `talosconfig` and `kubeconfig` automatically after the cluster is bootstrapped. By default the files are created at:
+Terraform writes a local `talosconfig` and `kubeconfig` automatically after the cluster is bootstrapped. By default the files are created at:
 
-- `~/.talos/homelab/talosconfig`
-- `~/.kube/homelab-config`
+- `~/.talos/talosconfig`
+- `~/.talos/kubeconfig`
 
-Set the Proxmox secret input via Terraform environment variables instead of a `.env` file:
+The S3 state backend credentials live in `terraform/env.sh` (git-ignored). Source it before any Terraform command:
 
 ```bash
 edit terraform/env.sh
 source terraform/env.sh
 ```
 
-If you also want to override non-secret settings from the shell, Terraform will read matching variables such as `TF_VAR_proxmox_endpoint`, `TF_VAR_cluster_name`, or `TF_VAR_talos_cluster_health_timeout`.
+If you also want to override non-secret settings from the shell, Terraform will read matching variables such as `TF_VAR_cluster_name` or `TF_VAR_talos_cluster_health_timeout`.
 
-Apply the infrastructure layer from the Terraform directory:
+Each node is installed from its own SecureBoot ISO (`terraform output node_images`). Boot the node from it, enroll the SecureBoot keys from the boot menu, give it its static IP in maintenance mode, then apply with that node enabled. Nodes can be added one run at a time; the control plane is always required:
 
 ```bash
 cd terraform
 terraform init
-terraform apply
+terraform plan  -var 'enabled_nodes=["control-plane","worker-01","worker-02"]'
+terraform apply -var 'enabled_nodes=["control-plane","worker-01","worker-02"]'
 ```
+
+The install wipes each node's install disk. Each new node also creates a kubelet-serving CSR that must be approved by hand (`kubectl certificate approve <csr>`) until Flux has deployed the approver.
 
 Terraform also reconciles the Flux `sops-age` secret from `~/.sops/age.agekey` by default. The secret is applied with `kubectl`, so the private key is not stored in Terraform state.
 
@@ -90,17 +95,26 @@ The Talos health gate defaults to a `10m` wait with full Kubernetes checks enabl
 
 ### 2. Bootstrap Flux
 
-Bootstrap Flux against this repository using the path that matches your cluster layout.
+Bootstrap Flux against this repository. The `sops-age` secret from step 1 must already exist.
 
 ```bash
+export GITHUB_TOKEN=$(gh auth token)
 flux bootstrap github \
   --owner=jgrove90 \
   --repository=homelab \
+  --personal \
   --branch=main \
-  --path=kubernetes/clusters/home
+  --path=kubernetes/clusters/home/flux-system \
+  --components-extra=image-reflector-controller,image-automation-controller \
+  --read-write-key
 ```
 
-If you bootstrap from a different directory structure, update the path so Flux points at the correct cluster overlay.
+- `--path` must be the `flux-system` directory, the sync path recorded in `gotk-sync.yaml`. Using `kubernetes/clusters/home` fails at the last step because it would overwrite the existing Kustomization's path.
+- `--components-extra` keeps the image automation controllers. Without it, bootstrap regenerates `gotk-components.yaml` without them and image updates stop.
+- `--read-write-key` lets the image automation push to the `app-image-update` branch.
+- `--personal` because the repository belongs to a user account.
+
+Bootstrap commits to `main` and adds a deploy key to the repository.
 
 ### 3. Verify the SOPS key secret
 
@@ -151,5 +165,5 @@ This repository does not rotate Talos machine secrets automatically. If you need
 
 - Secrets remain encrypted in git and are only decrypted in-cluster.
 - Terraform manages the infrastructure layer that supports the cluster.
-- Proxmox authentication is API-token-only in Terraform; provide the token through `TF_VAR_proxmox_api_token`.
+- Talos upgrades: `terraform/scripts/talos-upgrade.sh` (dry run by default) uses each node's SecureBoot installer from `terraform output node_images`.
 flux reconcile source git flux-system && flux reconcile kustomization flux-system --with-source

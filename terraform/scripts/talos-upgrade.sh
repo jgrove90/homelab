@@ -8,9 +8,13 @@ set -euo pipefail
 # against the cluster. Pass --exec to actually run commands — even then,
 # each individual command still requires a y/N confirmation.
 #
-# Targets come from variables.tf (talos_os_version, kubernetes_version) and
-# patch/*.yaml (install image hashes) — edit those, then just run this
-# script. Current versions are read live from the cluster. Everything in
+# Target versions and node IPs come from variables.tf (talos_os_version,
+# kubernetes_version, talos_*_ip_addr). Each node's installer image comes from
+# the Terraform output `node_images` (Image Factory schematic per node, built
+# from nodes.tf), so run `source terraform/env.sh` first: the output is read
+# from the S3 state backend. Nodes are SecureBoot (UKI), so the installer is
+# always factory.talos.dev/installer-secureboot/<schematic>, never the plain
+# installer. Current versions are read live from the cluster. Everything in
 # between — which intermediate Talos/Kubernetes minor versions to hop
 # through, and where a Kubernetes "bridge" hop needs to land relative to
 # the Talos hops — is computed automatically (see plan_upgrade.py below),
@@ -63,26 +67,81 @@ get_var_default() {
     | sed -E 's/.*=\s*"([^"]*)".*/\1/'
 }
 
-get_install_image_base() {
-  local patch_file="$1"
-  grep 'image:' "$REPO_ROOT/patch/$patch_file" \
-    | sed -E 's/^\s*image:\s*//' \
-    | sed -E 's/:v[0-9.]+$//'
-}
-
 CP_IP=$(get_var_default talos_control_plane_ip_addr)
 WORKER01_IP=$(get_var_default talos_worker_01_ip_addr)
 WORKER02_IP=$(get_var_default talos_worker_02_ip_addr)
 TARGET_TALOS=$(get_var_default talos_os_version)
 TARGET_K8S=$(get_var_default kubernetes_version)
 
-CP_IMAGE_BASE=$(get_install_image_base control-plane.yaml)
-WORKER01_IMAGE_BASE=$(get_install_image_base worker-01.yaml)
-WORKER02_IMAGE_BASE=$(get_install_image_base worker-02.yaml)
-
-NODE_NAMES=(control-plane worker-01 worker-02)
+# Terraform keys (nodes.tf) in upgrade order: control plane first.
+NODE_KEYS=(control-plane worker-01 worker-02)
 NODE_IPS=("$CP_IP" "$WORKER01_IP" "$WORKER02_IP")
-NODE_IMAGE_BASES=("$CP_IMAGE_BASE" "$WORKER01_IMAGE_BASE" "$WORKER02_IMAGE_BASE")
+
+# Per-node SecureBoot installer from Terraform state, version tag stripped (the
+# hop version is appended per step). Fails loudly rather than guessing.
+if ! NODE_IMAGES_JSON=$(terraform -chdir="$REPO_ROOT" output -json node_images 2>/dev/null); then
+  echo "Could not read the Terraform output 'node_images'. Run 'source terraform/env.sh' first," >&2
+  echo "and check that the state backend (nas.alarlab.dev) resolves and is reachable." >&2
+  exit 1
+fi
+
+get_installer_base() {
+  local key="$1"
+  echo "$NODE_IMAGES_JSON" | python3 -c "
+import json, sys
+url = json.load(sys.stdin)['$key']['installer_secureboot']
+print(url.rsplit(':', 1)[0])
+"
+}
+
+# Kubernetes node name for an IP (hostnames differ from the Terraform keys, e.g.
+# worker-01 is intel-worker-1). Used for the PDB/drain check.
+get_k8s_node_name() {
+  local ip="$1"
+  kubectl get nodes -o jsonpath="{.items[?(@.status.addresses[0].address=='$ip')].metadata.name}" 2>/dev/null
+}
+
+# Schematic ID the node is running right now (the "schematic" extension's version).
+get_live_schematic() {
+  local ip="$1"
+  talosctl --nodes "$ip" get extensions -o yaml 2>/dev/null \
+    | grep -A3 'name: schematic' | sed -n 's/^\s*version:\s*//p' | head -1
+}
+
+NODE_NAMES=()
+NODE_IMAGE_BASES=()
+for i in "${!NODE_KEYS[@]}"; do
+  key="${NODE_KEYS[$i]}"
+  ip="${NODE_IPS[$i]}"
+  base=$(get_installer_base "$key")
+  name=$(get_k8s_node_name "$ip")
+
+  if [[ -z "$base" || -z "$name" ]]; then
+    echo "Could not resolve the installer or the Kubernetes node name for $key ($ip)." >&2
+    exit 1
+  fi
+
+  # A SecureBoot node must only ever get the SecureBoot (UKI) installer: the
+  # plain installer is not signed with the enrolled keys and will not boot.
+  secureboot=$(talosctl --nodes "$ip" get securitystate -o jsonpath='{.spec.secureBoot}' 2>/dev/null || true)
+  if [[ "$secureboot" == "true" && "$base" != *"/installer-secureboot/"* ]]; then
+    echo "REFUSING: $key ($ip) runs SecureBoot but its installer is not installer-secureboot: $base" >&2
+    exit 1
+  fi
+
+  # Desired (Terraform) vs running (node) schematic. A difference is legitimate
+  # when nodes.tf changed (the upgrade is what moves the node to the new
+  # extensions), but it should never be a surprise.
+  live=$(get_live_schematic "$ip")
+  desired="${base##*/}"
+  if [[ -n "$live" && "$live" != "$desired" ]]; then
+    echo "NOTE: $key runs schematic ${live:0:12}… but Terraform wants ${desired:0:12}…;"
+    echo "      upgrading will switch its extensions to the Terraform set."
+  fi
+
+  NODE_NAMES+=("$name")
+  NODE_IMAGE_BASES+=("$base")
+done
 
 HEALTH_CMD="talosctl health --control-plane-nodes $CP_IP --worker-nodes $WORKER01_IP,$WORKER02_IP --endpoints $CP_IP"
 
@@ -146,7 +205,7 @@ step() {
 }
 
 # Read-only safety check, always runs (even in dry run) since it touches
-# nothing. Finds pods on $1 (a node name, e.g. "worker-02") that are covered
+# nothing. Finds pods on $1 (a Kubernetes node name, e.g. "amd-worker-2") that are covered
 # by a PodDisruptionBudget with zero allowed disruptions — those pods will
 # never voluntarily evict, so a drain of this node will hang and time out.
 check_pdb_blockers() {
@@ -245,9 +304,9 @@ verify_cluster() {
 
 echo
 echo "Talos/Kubernetes upgrade walkthrough"
-echo "  control plane: $CP_IP  -> $CP_IMAGE_BASE"
-echo "  worker-01:     $WORKER01_IP  -> $WORKER01_IMAGE_BASE"
-echo "  worker-02:     $WORKER02_IP  -> $WORKER02_IMAGE_BASE"
+for i in "${!NODE_KEYS[@]}"; do
+  printf "  %-15s %-14s -> %s\n" "${NODE_NAMES[$i]}" "${NODE_IPS[$i]}" "${NODE_IMAGE_BASES[$i]}"
+done
 if $EXEC; then
   echo "  mode: EXEC (will prompt before each command)"
 else
