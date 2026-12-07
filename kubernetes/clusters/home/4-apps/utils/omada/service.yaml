@@ -12,7 +12,7 @@ spec:
     app: omada
 
   type: LoadBalancer
-  loadBalancerIP: 192.168.1.140 # staging IP; becomes 192.168.1.175 at cutover
+  loadBalancerIP: 192.168.1.175 # the old LXC controller's address, so adopted devices find it
 
   ports:
     - name: https
