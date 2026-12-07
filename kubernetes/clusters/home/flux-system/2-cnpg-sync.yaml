@@ -1,0 +1,24 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+
+metadata:
+  name: cnpg
+  namespace: flux-system
+
+spec:
+  interval: 1h
+
+  path: ./kubernetes/clusters/home/2-infra/cnpg
+
+  prune: true
+  # wait: true makes `services` (which creates Cluster resources) start only after the operator
+  # and its CRDs are installed. The operator and its Clusters cannot share one Kustomization.
+  wait: true
+
+  dependsOn:
+    - name: repositories
+    - name: cilium
+
+  sourceRef:
+    kind: GitRepository
+    name: flux-system

@@ -17,6 +17,7 @@ spec:
     - name: cilium-lb
     - name: gateway
     - name: cert-issuer
+    - name: cnpg
 
   sourceRef:
     kind: GitRepository
