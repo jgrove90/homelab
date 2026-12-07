@@ -34,16 +34,16 @@ spec:
       # Keep the data when a PVC is deleted: metrics are rebuilt slowly, deleted never.
       reclaimPolicy: Retain
       volumeBindingMode: WaitForFirstConsumer
-      # Only worker-02 has the dedicated disk (Talos UserVolumeConfig "prometheus").
+      # Only amd-worker-2 has the dedicated disk (Talos UserVolumeConfig "prometheus").
       allowedTopologies:
         - matchLabelExpressions:
             - key: kubernetes.io/hostname
               values:
-                - worker-02
+                - amd-worker-2
 
     # Volumes are directories on the dedicated disk. No default path: nodes not listed here
-    # (everything but worker-02) can never get a volume, so nothing lands on the OS disk.
+    # (everything but amd-worker-2) can never get a volume, so nothing lands on the OS disk.
     nodePathMap:
-      - node: worker-02
+      - node: amd-worker-2
         paths:
           - /var/mnt/prometheus

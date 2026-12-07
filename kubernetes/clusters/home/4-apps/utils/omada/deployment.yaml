@@ -22,7 +22,7 @@ spec:
 
     spec:
       nodeSelector:
-        kubernetes.io/hostname: worker-02
+        kubernetes.io/hostname: amd-worker-2
 
       containers:
         - name: omada

@@ -10,6 +10,7 @@ spec:
     matchExpressions:
       - key: node-role.kubernetes.io/control-plane
         operator: DoesNotExist
+  # Bare-metal NIC names: enp3s0 on intel-worker-1, enp1s0 on amd-worker-2 (its second port, enp2s0, is unused).
   interfaces:
-    - ^ens18$
+    - ^(enp1s0|enp3s0)$
   loadBalancerIPs: true

@@ -23,13 +23,13 @@ spec:
     remediation:
       retries: 3
   values:
-    # ---- Prometheus: data on the dedicated worker-02 disk (ADR 0009) ----
+    # ---- Prometheus: data on the dedicated amd-worker-2 disk (ADR 0009) ----
     prometheus:
       prometheusSpec:
         retention: 15d
         retentionSize: 30GB   # keep below the 40 GiB volume; Prometheus prunes oldest blocks first
         nodeSelector:
-          kubernetes.io/hostname: worker-02
+          kubernetes.io/hostname: amd-worker-2
         storageSpec:
           volumeClaimTemplate:
             spec:

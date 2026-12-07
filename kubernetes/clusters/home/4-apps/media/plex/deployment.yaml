@@ -18,7 +18,7 @@ spec:
         app: plex
     spec:
       nodeSelector:
-        kubernetes.io/hostname: worker-01
+        kubernetes.io/hostname: intel-worker-1
       containers:
         - name: plex
           image: lscr.io/linuxserver/plex:1.43.6 # {"$imagepolicy": "flux-system:plex"}

@@ -8,7 +8,7 @@ metadata:
     app: immich
 
 spec:
-  replicas: 0 # paused while worker-02 disk is resized
+  replicas: 0 # paused while amd-worker-2 disk is resized
 
   selector:
     matchLabels:
@@ -21,7 +21,7 @@ spec:
 
     spec:
       nodeSelector:
-        kubernetes.io/hostname: worker-02
+        kubernetes.io/hostname: amd-worker-2
 
       securityContext:
         fsGroup: 1000
