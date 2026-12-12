@@ -22,7 +22,7 @@ spec:
     spec:
       containers:
         - name: packetsandpods
-          image: ghcr.io/jgrove90/packets-and-pods:sha-b31a2cd
+          image: ghcr.io/jgrove90/packets-and-pods:sha-b31a2cd # {"$imagepolicy": "flux-system:packetsandpods"}
           imagePullPolicy: IfNotPresent
 
           ports:

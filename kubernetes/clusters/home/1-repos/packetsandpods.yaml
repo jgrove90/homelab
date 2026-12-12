@@ -1,0 +1,25 @@
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImageRepository
+metadata:
+  name: packetsandpods
+  namespace: flux-system
+spec:
+  image: ghcr.io/jgrove90/packets-and-pods
+  interval: 10m
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImagePolicy
+metadata:
+  name: packetsandpods
+  namespace: flux-system
+spec:
+  imageRepositoryRef:
+    name: packetsandpods
+
+  filterTags:
+    pattern: '^main-(?P<ts>[0-9]{14})-[0-9a-f]{7}$'
+    extract: '$ts'
+
+  policy:
+    numerical:
+      order: asc
