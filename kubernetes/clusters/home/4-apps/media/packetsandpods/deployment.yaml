@@ -22,7 +22,7 @@ spec:
     spec:
       containers:
         - name: packetsandpods
-          image: ghcr.io/jgrove90/packets-and-pods:sha-a30c188
+          image: ghcr.io/jgrove90/packets-and-pods:sha-b31a2cd
           imagePullPolicy: IfNotPresent
 
           ports:
