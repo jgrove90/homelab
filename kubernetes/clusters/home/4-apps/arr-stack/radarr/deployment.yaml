@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
         - name: radarr
-          image: lscr.io/linuxserver/radarr:7.0.3 # {"$imagepolicy": "flux-system:radarr"}
+          image: lscr.io/linuxserver/radarr:7.1.2 # {"$imagepolicy": "flux-system:radarr"}
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
