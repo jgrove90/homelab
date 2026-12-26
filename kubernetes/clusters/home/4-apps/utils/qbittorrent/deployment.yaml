@@ -21,7 +21,7 @@ spec:
       dnsConfig: {}
       containers:
         - name: gluetun
-          image: qmcgaw/gluetun:v3.41.3 # {"$imagepolicy": "flux-system:gluetun"}
+          image: qmcgaw/gluetun:v3.41.4 # {"$imagepolicy": "flux-system:gluetun"}
           imagePullPolicy: IfNotPresent
           securityContext:
             capabilities:
